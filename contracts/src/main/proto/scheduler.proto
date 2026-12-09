@@ -1,0 +1,33 @@
+syntax = "proto3";
+
+package isel.cd.cron;
+option java_multiple_files = true;
+option java_package = "isel.cd.cron";
+
+service Scheduler {
+  rpc RegisterTask   (TaskDef) returns (TaskId);
+  rpc TriggerNow     (TaskId)  returns (ExecId);
+  rpc ListTasks      (Empty)   returns (stream TaskDef);
+  rpc ListExecutions (TaskId)  returns (stream Execution);   // histórico, depois termina
+  rpc WatchExecutions(Empty)   returns (stream Execution);   // fica aberto: cada mudança de estado
+}
+
+message TaskDef {
+  string id = 1;                // atribuído pelo scheduler
+  string type = 2;              // report | archive | checksum
+  int32 interval_seconds = 3;
+  string input_dir = 4;         // ex: /data/input/sales
+}
+
+message Execution {
+  string exec_id = 1;           // taskId-scheduledTime
+  string task_id = 2;
+  int64 scheduled_time = 3;     // epoch seconds
+  string state = 4;             // DISPATCHED | DONE | FAILED
+  string result_path = 5;
+  string error = 6;
+}
+
+message TaskId  { string id = 1; }
+message ExecId  { string id = 1; }
+message Empty   {}
