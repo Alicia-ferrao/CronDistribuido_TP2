@@ -7,3 +7,14 @@ dependencies {
 }
 
 application { mainClass.set("isel.cd.worker.WorkerMain") }
+
+tasks.jar {
+    archiveFileName.set("worker.jar")
+    manifest {
+        attributes["Main-Class"] = "isel.cd.worker.WorkerMain"
+    }
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    from({
+        configurations.runtimeClasspath.get().filter { it.name.endsWith(".jar") }.map { zipTree(it) }
+    })
+}

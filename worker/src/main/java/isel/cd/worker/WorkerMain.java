@@ -4,16 +4,18 @@ import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.rabbitmq.client.*;
 
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /**
  * Worker sem estado. Consome jobs.<tipo>, executa e publica o resultado.
  *
  * Uso: WorkerMain <nome> [amqpUri] [modo]
- *   modo "log"    (fase 1): só regista o job (e dorme JOB_DURATION s, para simular trabalho)
+ *   modo "log"    (fase 1): só regista o job (e dorme JOB_DURATION s)
  *   modo "docker" (fase 2): lança um contentor tp2-tasks por job
  *
  * Variáveis de ambiente opcionais: DATA_DIR (default /data), JOB_DURATION (s), JOB_FAIL (true).
@@ -41,32 +43,45 @@ public class WorkerMain {
 
         ch.exchangeDeclare("jobs", BuiltinExchangeType.DIRECT, true);
         ch.exchangeDeclare("results", BuiltinExchangeType.FANOUT, true);
-        ch.basicQos(1);   // um job de cada vez: o trabalho distribui-se pelos workers livres
+        ch.basicQos(1);
 
         for (String tipo : TYPES) {
             ch.queueDeclare("jobs." + tipo, true, false, false, null);
             ch.queueBind("jobs." + tipo, "jobs", tipo);
-            ch.basicConsume("jobs." + tipo, false, (tag, msg) -> {
-                handle(ch, msg);
-            }, tag -> {});
+            ch.basicConsume("jobs." + tipo, false, (tag, msg) -> handle(ch, msg), tag -> {});
         }
         System.out.println("[" + nome + "] pronto (modo " + (modoDocker ? "docker" : "log") + "), à espera de jobs...");
     }
 
-    static void handle(Channel ch, Delivery msg) throws IOException {
+    static void handle(Channel ch, Delivery msg) {
+        long deliveryTag = msg.getEnvelope().getDeliveryTag();
         JsonObject job = gson.fromJson(new String(msg.getBody(), StandardCharsets.UTF_8), JsonObject.class);
         String execId = job.get("exec_id").getAsString();
+        String taskId = job.get("task_id").getAsString();
         System.out.println("[" + nome + "] recebeu job " + execId + " (" + job.get("type").getAsString() + ")");
 
-        String state, resultPath = "", error = "";
+        String state;
+        String resultPath = "";
+        String error = "";
         try {
             if (modoDocker) {
-                String[] r = runDocker(job);          // {estado, resultPath, erro}
-                state = r[0]; resultPath = r[1]; error = r[2];
+                String[] r = runDocker(job);
+                state = r[0];
+                resultPath = r[1];
+                error = r[2];
             } else {
-                TimeUnit.SECONDS.sleep(duration);     // fase 1: só simula
-                state = "DONE";
+                if (duration > 0) {
+                    TimeUnit.SECONDS.sleep(duration);
+                }
+                state = fail ? "FAILED" : "DONE";
+                if (fail) {
+                    error = "Simulação de falha (JOB_FAIL=true)";
+                }
             }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            state = "FAILED";
+            error = "Interrompido: " + e.getMessage();
         } catch (Exception e) {
             state = "FAILED";
             error = String.valueOf(e.getMessage());
@@ -74,46 +89,63 @@ public class WorkerMain {
 
         JsonObject res = new JsonObject();
         res.addProperty("exec_id", execId);
-        res.addProperty("task_id", job.get("task_id").getAsString());
+        res.addProperty("task_id", taskId);
         res.addProperty("state", state);
         res.addProperty("worker", nome);
         res.addProperty("result_path", resultPath);
         res.addProperty("error", error);
 
-        // 1) publicar o resultado, 2) só depois ack do job (at-least-once)
-        ch.basicPublish("results", "", null, gson.toJson(res).getBytes(StandardCharsets.UTF_8));
-        ch.basicAck(msg.getEnvelope().getDeliveryTag(), false);
-        System.out.println("[" + nome + "] " + execId + " -> " + state);
+        try {
+            synchronized (ch) {
+                ch.basicPublish("results", "", MessageProperties.PERSISTENT_TEXT_PLAIN,
+                        gson.toJson(res).getBytes(StandardCharsets.UTF_8));
+                ch.basicAck(deliveryTag, false);
+            }
+            System.out.println("[" + nome + "] " + execId + " -> " + state);
+        } catch (Exception e) {
+            System.err.println("[" + nome + "] falha ao publicar/ack " + execId + ": " + e.getMessage());
+            try {
+                synchronized (ch) {
+                    ch.basicNack(deliveryTag, false, true);
+                }
+            } catch (Exception ignored) {
+            }
+        }
     }
 
-    /** Fase 2: um contentor tp2-tasks por job. Devolve {estado, result_path, erro}. */
     static String[] runDocker(JsonObject job) throws Exception {
         String taskId = job.get("task_id").getAsString();
         String type = job.get("type").getAsString();
         String execId = job.get("exec_id").getAsString();
         long scheduled = job.get("scheduled_time").getAsLong();
 
-        // caminhos dentro do contentor são relativos a /data
         String input = relativo(job.get("input_dir").getAsString());
         String output = "results/" + taskId + "/" + scheduled;
 
-        // o worker é dono das pastas de resultado (reutiliza se já existir: re-execução)
         Files.createDirectories(Path.of(dataDir, output));
 
-        // contentor deixado por um worker que morreu a meio
-        new ProcessBuilder("docker", "rm", "-f", "job-" + execId).redirectErrorStream(true).start().waitFor();
+        new ProcessBuilder("docker", "rm", "-f", "job-" + execId)
+                .redirectErrorStream(true).start().waitFor();
 
-        java.util.List<String> cmd = new java.util.ArrayList<>(java.util.List.of(
-                "docker", "run", "--rm", "--name", "job-" + execId, "-v", dataDir + ":/data",
+        List<String> cmd = new ArrayList<>(List.of(
+                "docker", "run", "--rm", "--name", "job-" + execId,
+                "-v", dataDir + ":/data",
                 "tp2-tasks:1.0", type, "--input", input, "--output", output));
-        if (duration > 0) { cmd.add("--duration"); cmd.add(String.valueOf(duration)); }
-        if (fail) cmd.add("--fail");
+        if (duration > 0) {
+            cmd.add("--duration");
+            cmd.add(String.valueOf(duration));
+        }
+        if (fail) {
+            cmd.add("--fail");
+        }
 
         Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
         String saida = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
         int code = p.waitFor();
 
-        return code == 0 ? new String[]{"DONE", output, ""} : new String[]{"FAILED", "", saida};
+        return code == 0
+                ? new String[]{"DONE", output, ""}
+                : new String[]{"FAILED", "", saida.isEmpty() ? ("exit code " + code) : saida};
     }
 
     static String relativo(String p) {
