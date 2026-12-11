@@ -1,4 +1,4 @@
-﻿plugins {
+plugins {
     application
 }
 
@@ -32,4 +32,3 @@ tasks.jar {
 tasks.test {
     useJUnitPlatform()
 }
-
