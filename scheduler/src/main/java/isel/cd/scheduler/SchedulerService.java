@@ -2,9 +2,12 @@ package isel.cd.scheduler;
 
 import com.google.gson.*;
 import com.rabbitmq.client.Channel;
+import com.rabbitmq.client.Connection;
 import com.rabbitmq.client.MessageProperties;
+import com.rabbitmq.client.DeliverCallback;
 import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
+import io.grpc.stub.ServerCallStreamObserver;
 import isel.cd.cron.*;
 
 import java.nio.charset.StandardCharsets;
@@ -30,7 +33,9 @@ public class SchedulerService extends SchedulerGrpc.SchedulerImplBase
         }
     }
 
-    private final Channel rabbitCh;
+    private final Connection rabbitConnection;
+    private final Channel rabbitCh; // canal de publicação/declaração; não é usado para consumir results
+    private Channel resultsConsumerChannel;
     private final Gson gson = new Gson();
     private SpreadCoordinator spread;
 
@@ -42,24 +47,46 @@ public class SchedulerService extends SchedulerGrpc.SchedulerImplBase
     private boolean hasQuorum = false;
     private String currentLeader = null;
     private boolean stateSynced = false;
-    private boolean stateRequested = false;
+    private long lastStateRequestMillis = 0L;
+    private String resultsConsumerTag = null;
+    private static final long STATE_REQUEST_RETRY_MILLIS = 2_000L;
 
-    public SchedulerService(Channel rabbitCh) {
-        this.rabbitCh = rabbitCh;
+    public SchedulerService(Connection rabbitConnection, Channel rabbitCh) {
+        this.rabbitConnection = Objects.requireNonNull(rabbitConnection, "rabbitConnection");
+        this.rabbitCh = Objects.requireNonNull(rabbitCh, "rabbitCh");
     }
 
     public void setSpread(SpreadCoordinator spread) {
         this.spread = spread;
     }
 
-    public boolean isLeaderWithQuorum() {
+    public synchronized boolean isLeaderWithQuorum() {
         return stateSynced && hasQuorum && spread != null
                 && spread.getReplicaName().equals(currentLeader);
     }
 
     public void start() {
-        ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
-        timer.scheduleAtFixedRate(this::tick, 1, 1, TimeUnit.SECONDS);
+        ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "scheduler-maintenance-" +
+                    (spread == null ? "unknown" : spread.getReplicaName()));
+            t.setDaemon(true);
+            return t;
+        });
+        timer.scheduleAtFixedRate(this::maintenance, 1, 1, TimeUnit.SECONDS);
+    }
+
+    /** Executa tarefas periódicas e recupera pedidos de state transfer perdidos. */
+    private void maintenance() {
+        try {
+            synchronized (this) {
+                requestStateIfNeeded();
+                reconcileResultsConsumer();
+            }
+            tick();
+        } catch (Exception e) {
+            System.err.println("[scheduler] erro na manutenção: " + e.getMessage());
+            e.printStackTrace();
+        }
     }
 
     @Override
@@ -70,15 +97,13 @@ public class SchedulerService extends SchedulerGrpc.SchedulerImplBase
 
         System.out.println("[spread] vista=" + members + " quorum=" + hasQuorum + " lider=" + currentLeader);
 
-        if (!stateSynced && members.size() > 1 && !stateRequested && spread != null) {
-            stateRequested = true;
-            JsonObject req = new JsonObject();
-            req.addProperty("kind", "STATE_REQ");
-            req.addProperty("requester", spread.getReplicaName());
-            spread.broadcast(req);
-        } else if (!stateSynced && members.size() == 1 && members.contains(spread.getReplicaName())) {
+        if (!stateSynced && members.size() == 1 && members.contains(spread.getReplicaName())) {
+            // Primeiro membro: não existe ainda outra réplica de onde obter estado.
             stateSynced = true;
+            System.out.println("[state] primeira réplica do grupo; estado inicial vazio validado.");
         }
+        requestStateIfNeeded();
+        reconcileResultsConsumer();
 
         boolean nowLeader = isLeaderWithQuorum();
         if (!wasLeader && nowLeader) {
@@ -101,7 +126,9 @@ public class SchedulerService extends SchedulerGrpc.SchedulerImplBase
                 }
             }
             case "STATE_REQ" -> {
-                if (stateSynced && spread != null && spread.getReplicaName().equals(currentLeader)) {
+                // Qualquer membro sincronizado pode fornecer o snapshot. Isto evita
+                // deadlock quando um novo membro passa a ser líder pela regra do menor nome.
+                if (stateSynced && spread != null) {
                     sendStateSnapshot(str(msg, "requester"));
                 }
             }
@@ -111,6 +138,83 @@ public class SchedulerService extends SchedulerGrpc.SchedulerImplBase
                 }
             }
             default -> System.out.println("[spread] mensagem desconhecida: " + kind);
+        }
+    }
+
+    private void requestStateIfNeeded() {
+        if (stateSynced || spread == null || !hasQuorum) return;
+        long now = System.currentTimeMillis();
+        if (now - lastStateRequestMillis < STATE_REQUEST_RETRY_MILLIS) return;
+
+        JsonObject req = new JsonObject();
+        req.addProperty("kind", "STATE_REQ");
+        req.addProperty("requester", spread.getReplicaName());
+        spread.broadcast(req);
+        lastStateRequestMillis = now;
+        System.out.println("[state] pedido de state transfer enviado; aguarda snapshot.");
+    }
+
+    /** Mantém um canal de consumo dedicado apenas na réplica líder com quórum.
+     * Fechar esse canal ao perder liderança devolve ao RabbitMQ qualquer mensagem
+     * ainda não confirmada, permitindo que o novo líder a receba.
+     */
+    private void reconcileResultsConsumer() {
+        boolean shouldConsume = isLeaderWithQuorum();
+        try {
+            if (shouldConsume && (resultsConsumerChannel == null || !resultsConsumerChannel.isOpen())) {
+                Channel consumerChannel = rabbitConnection.createChannel();
+                consumerChannel.basicQos(1);
+                resultsConsumerChannel = consumerChannel;
+                resultsConsumerTag = consumerChannel.basicConsume(Topology.RESULTS, false,
+                        (consumerTag, delivery) -> {
+                            try {
+                                onResultFromRabbit(
+                                        new String(delivery.getBody(), StandardCharsets.UTF_8),
+                                        delivery.getEnvelope().getDeliveryTag(), consumerChannel);
+                            } catch (Exception e) {
+                                System.err.println("[rabbit] erro ao processar resultado: " + e.getMessage());
+                                e.printStackTrace();
+                                try {
+                                    if (consumerChannel.isOpen()) {
+                                        consumerChannel.basicNack(delivery.getEnvelope().getDeliveryTag(), false, true);
+                                    }
+                                } catch (Exception nackError) {
+                                    System.err.println("[rabbit] não foi possível devolver resultado à fila: " + nackError.getMessage());
+                                }
+                            }
+                        }, consumerTag -> {
+                            synchronized (SchedulerService.this) {
+                                if (consumerChannel == resultsConsumerChannel && consumerTag.equals(resultsConsumerTag)) {
+                                    resultsConsumerTag = null;
+                                }
+                            }
+                        });
+                System.out.println("[rabbit] consumidor results ATIVO nesta réplica líder.");
+            } else if (!shouldConsume && resultsConsumerChannel != null) {
+                Channel oldChannel = resultsConsumerChannel;
+                String oldTag = resultsConsumerTag;
+                resultsConsumerChannel = null;
+                resultsConsumerTag = null;
+                try {
+                    if (oldChannel.isOpen()) {
+                        if (oldTag != null) oldChannel.basicCancel(oldTag);
+                        // Fechar o canal é essencial: basic.cancel, isoladamente,
+                        // não reencaminha entregas que ainda estejam unacked.
+                        oldChannel.close();
+                    }
+                } catch (Exception closeError) {
+                    System.err.println("[rabbit] erro ao fechar canal antigo de results: " + closeError.getMessage());
+                    try { if (oldChannel.isOpen()) oldChannel.abort(); } catch (Exception ignored) { }
+                }
+                System.out.println("[rabbit] consumidor results CANCELADO; canal fechado para requeue (sem liderança/quórum).");
+            }
+        } catch (Exception e) {
+            System.err.println("[rabbit] falha ao ajustar consumidor results: " + e.getMessage());
+            e.printStackTrace();
+            Channel failedChannel = resultsConsumerChannel;
+            resultsConsumerChannel = null;
+            resultsConsumerTag = null;
+            try { if (failedChannel != null && failedChannel.isOpen()) failedChannel.abort(); } catch (Exception ignored) { }
         }
     }
 
@@ -125,7 +229,21 @@ public class SchedulerService extends SchedulerGrpc.SchedulerImplBase
                 .setInputDir(str(msg, "input_dir"))
                 .build();
         tasks.put(id, new Task(def, t0, 1L));
+        updateLocalTaskCounter(id);
         System.out.println("[state] REGISTER aplicado: " + id + " (t0=" + t0 + ")");
+        notifyAll();
+    }
+
+    private void updateLocalTaskCounter(String taskId) {
+        if (spread == null) return;
+        String prefix = spread.getReplicaName() + "-";
+        if (!taskId.startsWith(prefix)) return;
+        try {
+            int value = Integer.parseInt(taskId.substring(prefix.length()));
+            localTaskCounter = Math.max(localTaskCounter, value);
+        } catch (NumberFormatException ignored) {
+            // IDs antigos ou externos não alteram o contador local.
+        }
     }
 
     private void handleTriggerAsLeader(JsonObject triggerMsg) {
@@ -232,6 +350,7 @@ public class SchedulerService extends SchedulerGrpc.SchedulerImplBase
                     .setInputDir(str(o, "input_dir"))
                     .build();
             tasks.put(id, new Task(def, o.get("t0").getAsLong(), o.get("nextK").getAsLong()));
+            updateLocalTaskCounter(id);
         }
 
         executions.clear();
@@ -260,8 +379,13 @@ public class SchedulerService extends SchedulerGrpc.SchedulerImplBase
             for (Task t : tasks.values()) {
                 long k = t.nextK;
                 while (t.scheduledTime(k) <= now) {
-                    publishJobAndBroadcastDispatched(t.def, t.scheduledTime(k), true);
+                    long scheduledTime = t.scheduledTime(k);
+                    publishJobAndBroadcastDispatched(t.def, scheduledTime, true);
+                    // Avança localmente após o broadcast ter sido aceite. O DISPATCHED
+                    // replicado nas restantes réplicas mantém o mesmo k; no líder, a
+                    // aplicação posterior da própria mensagem é idempotente.
                     k++;
+                    t.nextK = k;
                 }
             }
         } catch (Exception e) {
@@ -297,12 +421,10 @@ public class SchedulerService extends SchedulerGrpc.SchedulerImplBase
         return execId;
     }
 
-    public void onResultFromRabbit(String json, long deliveryTag) throws Exception {
+    public void onResultFromRabbit(String json, long deliveryTag, Channel deliveryChannel) throws Exception {
         synchronized (this) {
             if (!isLeaderWithQuorum() || spread == null) {
-                synchronized (rabbitCh) {
-                    rabbitCh.basicNack(deliveryTag, false, true);
-                }
+                if (deliveryChannel.isOpen()) deliveryChannel.basicNack(deliveryTag, false, true);
                 return;
             }
             JsonObject r = gson.fromJson(json, JsonObject.class);
@@ -312,11 +434,11 @@ public class SchedulerService extends SchedulerGrpc.SchedulerImplBase
             msg.addProperty("state", str(r, "state"));
             msg.addProperty("result_path", str(r, "result_path"));
             msg.addProperty("error", str(r, "error"));
+            // SAFE multicast antes do ACK: se o canal fechar durante failover,
+            // o resultado pode ser reentregue e a aplicação é idempotente.
             spread.broadcast(msg);
         }
-        synchronized (rabbitCh) {
-            rabbitCh.basicAck(deliveryTag, false);
-        }
+        if (deliveryChannel.isOpen()) deliveryChannel.basicAck(deliveryTag, false);
     }
 
     private void notifyWatchers(Execution e) {
@@ -343,6 +465,7 @@ public class SchedulerService extends SchedulerGrpc.SchedulerImplBase
 
     @Override
     public void registerTask(TaskDef req, StreamObserver<TaskId> out) {
+        final String id;
         synchronized (this) {
             if (!ensureReady(out)) return;
             if (!Arrays.asList(Topology.TYPES).contains(req.getType()) || req.getIntervalSeconds() <= 0) {
@@ -350,7 +473,7 @@ public class SchedulerService extends SchedulerGrpc.SchedulerImplBase
                 return;
             }
             String prefix = spread != null ? spread.getReplicaName() : "s0";
-            String id = prefix + "-" + (++localTaskCounter);
+            id = prefix + "-" + (++localTaskCounter);
             long t0 = System.currentTimeMillis() / 1000L;
 
             JsonObject reg = new JsonObject();
@@ -360,11 +483,32 @@ public class SchedulerService extends SchedulerGrpc.SchedulerImplBase
             reg.addProperty("interval_seconds", req.getIntervalSeconds());
             reg.addProperty("input_dir", req.getInputDir());
             reg.addProperty("t0", t0);
-
             spread.broadcast(reg);
-            out.onNext(TaskId.newBuilder().setId(id).build());
-            out.onCompleted();
         }
+
+        // Só confirmar ao cliente depois de a réplica local aplicar a mensagem
+        // ordenada pelo Spread. Evita RegisterTask seguido imediatamente de
+        // ListTasks/TriggerNow antes de existir estado local.
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        synchronized (this) {
+            while (!tasks.containsKey(id)) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) {
+                    out.onError(Status.UNAVAILABLE.withDescription(
+                            "REGISTER difundido mas ainda não aplicado pela réplica local").asRuntimeException());
+                    return;
+                }
+                try {
+                    TimeUnit.NANOSECONDS.timedWait(this, remaining);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    out.onError(Status.CANCELLED.withDescription("pedido de registo interrompido").asRuntimeException());
+                    return;
+                }
+            }
+        }
+        out.onNext(TaskId.newBuilder().setId(id).build());
+        out.onCompleted();
     }
 
     @Override
@@ -413,5 +557,8 @@ public class SchedulerService extends SchedulerGrpc.SchedulerImplBase
     @Override
     public void watchExecutions(Empty req, StreamObserver<Execution> out) {
         watchers.add(out);
+        if (out instanceof ServerCallStreamObserver<?> serverOut) {
+            serverOut.setOnCancelHandler(() -> watchers.remove(out));
+        }
     }
 }

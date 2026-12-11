@@ -29,13 +29,14 @@ public class SpreadCoordinator implements BasicMessageListener {
 
     private SpreadConnection conn;
     private SpreadGroup group;
-    private boolean joinedOnce = false;
+    private final ElectionPolicy electionPolicy;
 
     public SpreadCoordinator(String replicaName, String spreadDaemon, String groupName, Listener listener) {
         this.replicaName = replicaName;
         this.spreadDaemon = spreadDaemon;
         this.groupName = groupName;
         this.listener = listener;
+        this.electionPolicy = new ElectionPolicy(replicaName);
     }
 
     public void connectAndJoin() throws Exception {
@@ -100,39 +101,23 @@ public class SpreadCoordinator implements BasicMessageListener {
         MembershipInfo info = msg.getMembershipInfo();
         if (info == null || !info.isRegularMembership()) return;
 
-        List<String> members = new ArrayList<>();
+        List<String> rawNames = new ArrayList<>();
         SpreadGroup[] rawMembers = info.getMembers();
         if (rawMembers != null) {
-            for (SpreadGroup g : rawMembers) {
-                String name = extractReplicaName(g.toString());
-                if (!members.contains(name)) {
-                    members.add(name);
-                }
+            for (SpreadGroup member : rawMembers) {
+                rawNames.add(ElectionPolicy.extractReplicaName(member.toString()));
             }
         }
-        Collections.sort(members);
 
-        boolean hasQuorum = members.size() >= 2;
-        String leader = members.isEmpty() ? null : members.get(0);
-
-        boolean isNewJoiner = !joinedOnce && members.contains(replicaName);
-        if (members.contains(replicaName)) {
-            joinedOnce = true;
-        }
-
-        listener.onMembershipChanged(hasQuorum, leader, members, isNewJoiner);
+        ElectionPolicy.Decision decision = electionPolicy.evaluate(rawNames);
+        listener.onMembershipChanged(
+                decision.hasQuorum(), decision.leaderName(),
+                decision.members(), decision.isNewJoiner()
+        );
     }
 
     public String getReplicaName() {
         return replicaName;
-    }
-
-    static String extractReplicaName(String spreadGroupName) {
-        if (spreadGroupName.startsWith("#")) {
-            int idx = spreadGroupName.indexOf('#', 1);
-            if (idx > 1) return spreadGroupName.substring(1, idx);
-        }
-        return spreadGroupName;
     }
 
     private static String hostPart(String spec) {

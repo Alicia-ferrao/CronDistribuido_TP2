@@ -1,4 +1,4 @@
-plugins {
+﻿plugins {
     application
 }
 
@@ -15,6 +15,8 @@ dependencies {
     implementation("io.grpc:grpc-protobuf:1.68.1")
     implementation("io.grpc:grpc-stub:1.68.1")
     compileOnly("javax.annotation:javax.annotation-api:1.3.2")
+    testImplementation("org.junit.jupiter:junit-jupiter:5.11.3")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.11.3")
 }
 
 tasks.jar {
@@ -27,3 +29,7 @@ tasks.jar {
         configurations.runtimeClasspath.get().filter { it.name.endsWith(".jar") }.map { zipTree(it) }
     })
 }
+tasks.test {
+    useJUnitPlatform()
+}
+

@@ -1,78 +1,144 @@
-# Cron Distribuído — TP2 (ISEL)
+# Cron Distribuído — TP2 (ISEL) | versão consolidada das fases 1–4
 
-Repositório consolidado a partir dos dois arquivos fornecidos: a implementação Java/Gradle e os artefactos oficiais de apoio do TP2 (tarefas Docker, dados, enunciado e `SchedulerMock.java`).
+Este ZIP parte do projeto Java/Gradle inicial e integra os artefactos de apoio, as tarefas Docker, os dados, a implementação de coordenação Spread e a documentação de operação do GlusterFS nas três VMs.
+
+**Importante:** “consolidado” não significa que todos os testes de aceitação estejam concluídos. A secção [Estado de validação](#estado-de-validação) separa o que já foi observado do que ainda precisa de demonstração. Não é correto declarar as quatro fases impecáveis antes de executar os testes de integração e falha.
 
 ## Estrutura
 
 ```text
 CronDistribuido_TP2/
-├── client/                 # Cliente gRPC
-├── contracts/              # Contratos Protocol Buffers
-├── scheduler/              # Serviço de agendamento
-├── worker/                 # Workers e execução de tarefas
-├── tasks/                  # Imagem Docker e código das tarefas report/archive/checksum
-├── data.zip                # Dados de entrada fornecidos para o TP2
+├── client/                     # Cliente de consola gRPC
+├── contracts/                  # scheduler.proto e geração de stubs
+├── scheduler/                  # Scheduler, eleição/estado via Spread
+│   └── libs/spread-5.0.1.jar   # API Java do Spread
+├── worker/                     # Worker RabbitMQ + execução Docker
+├── tasks/                      # report, archive e checksum
+├── data.zip                    # Dados de entrada fornecidos
 ├── docs/
-│   ├── cron-distribuido-fases-fase-1-2-3.md  # Enunciado/material das fases
-│   ├── SchedulerMock.java                  # Exemplo fornecido
-│   └── README_IMPLEMENTACAO_ORIGINAL.md    # Notas originais da implementação
-├── gradle/                 # Gradle Wrapper
-├── build.gradle.kts
-├── settings.gradle.kts
-├── gradlew
-└── gradlew.bat
+│   ├── cron-distribuido-fases-fase-1-2-3.md
+│   ├── FASE3_CORRECOES.md
+│   ├── FASE4_GLUSTERFS_VALIDACAO.md
+│   ├── README_IMPLEMENTACAO_ORIGINAL.md
+│   └── SchedulerMock.java
+├── gradle/wrapper/              # Gradle Wrapper
+├── deploy/                     # JARs executáveis incluídos neste pacote
+└── ficheiros Gradle da raiz
 ```
 
-## Componentes
+## As quatro fases
 
-- **Client / Scheduler / Worker:** implementação Java organizada como projeto Gradle multi-módulo.
-- **Contracts:** definição gRPC em `contracts/src/main/proto/scheduler.proto`.
-- **Tasks:** `tasks/Dockerfile` constrói a imagem `tp2-tasks:1.0`, que disponibiliza os tipos `report`, `archive` e `checksum`.
-- **Dados:** `data.zip` contém os dados de entrada e a estrutura inicial de resultados. Consultar `tasks/README.md` e o material em `docs/` antes de extrair ou executar.
+### Fase 1 — Contratos gRPC, RabbitMQ e fluxo básico
+- Cliente gRPC com `RegisterTask`, `TriggerNow`, `ListTasks`, `ListExecutions` e `WatchExecutions`.
+- Exchange `jobs` do tipo `direct` e filas `jobs.report`, `jobs.archive` e `jobs.checksum`.
+- Exchange `results` do tipo `fanout`.
+- Workers em modo de registo/log para validar o fluxo de mensagens.
 
-## Requisitos conhecidos
+### Fase 2 — Execução real das tarefas em Docker
+- Um contentor `tp2-tasks:1.0` por job.
+- Tipos `report`, `archive` e `checksum`.
+- Resultados em `/data/results/<taskId>/<scheduledTime>/`.
+- Ack manual depois da publicação do resultado; a entrega é *at-least-once*.
 
-- JDK 21 (configurado no Gradle Toolchain).
-- Docker para construir/executar a imagem de tarefas.
-- RabbitMQ para a comunicação entre scheduler e workers.
-- Gradle Wrapper incluído no repositório.
+### Fase 3 — Três réplicas Scheduler com Spread
+- Três réplicas no grupo Spread `sched`.
+- Regra determinística de liderança e exigência de quórum (2 em 3).
+- Apenas o líder com quórum deve disparar tarefas periódicas e consumir `results`.
+- Estado de tarefas e execuções difundido entre réplicas.
+- Consumidor RabbitMQ reconciliado com o estado de liderança/quórum; pedido de state transfer repetido enquanto a réplica não estiver sincronizada.
+- IDs de tarefas com prefixo da réplica e contador local.
 
-## Compilar o projeto Java
+A implementação está no módulo `scheduler`. A documentação de correções está em `docs/FASE3_CORRECOES.md`.
 
-Em Linux/macOS/WSL:
+### Fase 4 — GlusterFS e Workers distribuídos pelas três VMs
+- Volume GlusterFS replicado com três bricks.
+- Montagem partilhada em `/data` nas três VMs.
+- Dados de entrada e resultados acessíveis a partir de qualquer nó.
+- Workers podem ser distribuídos pelas VMs, mantendo o mesmo broker RabbitMQ e o mesmo armazenamento partilhado.
+
+O estado da infraestrutura observado e os testes ainda em falta estão descritos em `docs/FASE4_GLUSTERFS_VALIDACAO.md`.
+
+## Requisitos
+
+- Linux/Ubuntu nas VMs.
+- JDK 21.
+- Gradle Wrapper incluído (requer acesso à Internet na primeira utilização se a distribuição Gradle não estiver em cache).
+- RabbitMQ acessível por todas as VMs.
+- Spread Toolkit 5.0.1 instalado e configurado de forma consistente nas três VMs.
+- GlusterFS instalado; volume `tp2vol` montado em `/data`.
+- Docker instalado nas VMs que executam Workers.
+
+## Compilar
+
+Na raiz do projeto:
 
 ```bash
 chmod +x gradlew
-./gradlew build
+./gradlew clean build
 ```
 
-Em Windows:
+No Windows:
 
 ```powershell
-.\gradlew.bat build
+.\gradlew.bat clean build
 ```
+
+A compilação Gradle completa não foi repetida na preparação deste ZIP porque o ambiente de validação não conseguiu aceder a `services.gradle.org`. Os JARs executáveis incluídos neste pacote estão em `deploy/`. Foram comparados byte a byte com os JARs presentes nos diretórios `build/libs` desta cópia. Ainda assim, antes da entrega final, executa o build Gradle integral e volta a copiar os artefactos gerados para `deploy/`.
 
 ## Construir a imagem das tarefas
 
-A partir da raiz do repositório:
+Na raiz do projeto:
 
 ```bash
 docker build -t tp2-tasks:1.0 ./tasks
 ```
 
-A utilização da imagem, os argumentos e os códigos de saída estão descritos em [`tasks/README.md`](tasks/README.md).
+Extrair os dados para o GlusterFS (uma vez):
 
-## Dados de entrada
+```bash
+sudo unzip -o data.zip -d /data
+```
 
-O arquivo fornecido é [`data.zip`](data.zip). Antes de o extrair, consultar o enunciado e o README das tarefas para confirmar o diretório de destino esperado no ambiente de execução. Na infraestrutura GlusterFS preparada para o laboratório, o ponto de montagem atualmente utilizado é `/mnt/tp2vol`; o enunciado pode referir `/data`, pelo que a configuração final dos workers deverá manter estes caminhos consistentes.
+Confirmar a estrutura:
 
-## Documentação
+```bash
+find /data/input -maxdepth 2 -type f | head
+```
 
-- [Material das fases do TP2](docs/cron-distribuido-fases-fase-1-2-3.md)
-- [README das tarefas Docker](tasks/README.md)
-- [SchedulerMock.java](docs/SchedulerMock.java)
-- [Notas originais da implementação](docs/README_IMPLEMENTACAO_ORIGINAL.md)
+## Estado de validação
 
-## Nota sobre o estado do trabalho
+| Fase / componente | Evidência disponível | Estado honesto |
+|---|---|---|
+| Fase 1 — gRPC/RabbitMQ/log | Implementação presente e registo de testes na documentação de trabalho | Base implementada; repetir demonstração integrada na versão consolidada |
+| Fase 2 — Docker/tasks | Worker Docker, imagem e dados incluídos; documentação de testes anteriores | Implementada; repetir os três tipos e reentrega na infraestrutura atual |
+| Fase 3 — Spread | Código de coordenação, eleição, quórum e state transfer incluído | Código integrado; falta validar failover e state transfer com as três réplicas ativas |
+| Fase 4 — GlusterFS | Volume `tp2vol` observado como `Started`, 3 bricks; `/data` montado nas três VMs; leitura cruzada de ficheiros de teste | Infraestrutura base validada; faltam testes de Workers distribuídos e falha/recuperação |
 
-Este repositório reúne os ficheiros dos dois ZIPs fornecidos. A inclusão dos ficheiros não significa, por si só, que todas as fases estejam implementadas ou validadas. A implementação, a integração com RabbitMQ, Spread e GlusterFS e os testes distribuídos devem ser verificados fase a fase, de acordo com o enunciado.
+### Evidência da infraestrutura GlusterFS recolhida
+
+- Volume `tp2vol`: tipo `Replicate`, `1 x 3 = 3` bricks, transporte TCP e estado `Started`.
+- `/data` montado nas VMs com `fuse.glusterfs`.
+- Ficheiros de teste escritos num nó foram lidos noutros nós.
+- Foi necessário corrigir permissões de escrita em `/data`; o teste de escrita subsequente funcionou.
+
+## Testes obrigatórios antes da entrega
+
+1. **Fase 1:** registar tarefas, usar `TriggerNow`, observar `WatchExecutions` e confirmar distribuição por Workers.
+2. **Fase 2:** executar `report`, `archive` e `checksum`; provocar uma falha e terminar um Worker durante uma tarefa longa para demonstrar reentrega.
+3. **Fase 3:** iniciar as três réplicas; confirmar líder único e quórum; terminar o líder; confirmar eleição de novo líder, continuidade dos disparos e sincronização de uma réplica que entre mais tarde.
+4. **Fase 4:** confirmar `/data` nas três VMs; executar tarefas com Workers em nós diferentes; verificar resultados a partir de todos os nós; testar a falha de um brick e a recuperação/heal.
+
+## Execução e configuração
+
+- O contrato dos comandos do cliente e da imagem de tarefas está descrito em `tasks/README.md` e nos documentos em `docs/`.
+- A configuração concreta das VMs deve manter consistentes: IPs privados, portas Spread, URI RabbitMQ, nome do grupo Spread e ponto de montagem `/data`.
+- Não substituir os endereços privados ou nomes de host por IPs públicos no tráfego interno entre VMs.
+- Antes de iniciar serviços, confirmar que não ficaram processos antigos de Scheduler/Worker ligados a um RabbitMQ anterior.
+
+## Declaração de uso de IA
+
+O relatório final deve incluir a declaração de utilização de ferramentas de IA generativa exigida pelo enunciado, descrevendo de forma transparente as tarefas em que foram utilizadas e o trabalho de validação realizado pela equipa.
+
+## Auditoria técnica
+
+Consultar [`docs/AUDITORIA_TECNICA_2026-12-11.md`](docs/AUDITORIA_TECNICA_2026-12-11.md) para o registo das verificações locais, correções recentes e testes de integração ainda pendentes. Para executar nas três VMs, seguir [`docs/OPERACAO_3_VMS.md`](docs/OPERACAO_3_VMS.md).

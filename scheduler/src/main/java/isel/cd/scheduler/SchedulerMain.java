@@ -4,11 +4,9 @@ import com.rabbitmq.client.*;
 import io.grpc.Server;
 import io.grpc.ServerBuilder;
 
-import java.nio.charset.StandardCharsets;
-
 /**
  * Uso: SchedulerMain <replicaName> <spreadDaemon> [amqpUri] [portoGrpc]
- * Exemplo: SchedulerMain s1 4803@localhost amqp://guest:guest@localhost:5672 50051
+ * Exemplo: SchedulerMain s1 4803@localhost amqp://tp2:<password>@10.142.0.2:5672/%2F 50051
  */
 public class SchedulerMain {
 
@@ -33,25 +31,15 @@ public class SchedulerMain {
         ch.queueBind(Topology.RESULTS, Topology.RESULTS, "");
         ch.basicQos(1);
 
-        SchedulerService service = new SchedulerService(ch);
+        SchedulerService service = new SchedulerService(conn, ch);
         SpreadCoordinator coordinator = new SpreadCoordinator(replicaName, spreadDaemon, "sched", service);
         service.setSpread(coordinator);
-
-        ch.basicConsume(Topology.RESULTS, false, (tag, msg) -> {
-            try {
-                service.onResultFromRabbit(
-                        new String(msg.getBody(), StandardCharsets.UTF_8),
-                        msg.getEnvelope().getDeliveryTag());
-            } catch (Exception e) {
-                e.printStackTrace();
-            }
-        }, tag -> {});
 
         coordinator.connectAndJoin();
         service.start();
 
         Server server = ServerBuilder.forPort(port).addService(service).build().start();
-        System.out.println("[" + replicaName + "] gRPC em " + port + ", Spread " + spreadDaemon + ", RabbitMQ " + uri);
+        System.out.println("[" + replicaName + "] gRPC em " + port + ", Spread " + spreadDaemon + ", RabbitMQ configurado.");
         server.awaitTermination();
     }
 }
