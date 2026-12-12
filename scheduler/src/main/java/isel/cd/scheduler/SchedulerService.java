@@ -33,9 +33,15 @@ public class SchedulerService extends SchedulerGrpc.SchedulerImplBase
         }
     }
 
+<<<<<<< HEAD
     private final Connection rabbitConnection;
     private final Channel rabbitCh; // canal de publicação/declaração; não é usado para consumir results
     private Channel resultsConsumerChannel;
+=======
+    private final Channel publisherCh;
+    private final Channel consumerCh;
+    private String resultsConsumerTag = null;
+>>>>>>> f750e8b (Finaliza melhorias de fiabilidade e canais RabbitMQ)
     private final Gson gson = new Gson();
     private SpreadCoordinator spread;
 
@@ -51,9 +57,15 @@ public class SchedulerService extends SchedulerGrpc.SchedulerImplBase
     private String resultsConsumerTag = null;
     private static final long STATE_REQUEST_RETRY_MILLIS = 2_000L;
 
+<<<<<<< HEAD
     public SchedulerService(Connection rabbitConnection, Channel rabbitCh) {
         this.rabbitConnection = Objects.requireNonNull(rabbitConnection, "rabbitConnection");
         this.rabbitCh = Objects.requireNonNull(rabbitCh, "rabbitCh");
+=======
+    public SchedulerService(Channel publisherCh, Channel consumerCh) {
+        this.publisherCh = publisherCh;
+        this.consumerCh = consumerCh;
+>>>>>>> f750e8b (Finaliza melhorias de fiabilidade e canais RabbitMQ)
     }
 
     public void setSpread(SpreadCoordinator spread) {
@@ -104,6 +116,8 @@ public class SchedulerService extends SchedulerGrpc.SchedulerImplBase
         }
         requestStateIfNeeded();
         reconcileResultsConsumer();
+
+        updateResultsConsumer();
 
         boolean nowLeader = isLeaderWithQuorum();
         if (!wasLeader && nowLeader) {
@@ -289,9 +303,31 @@ public class SchedulerService extends SchedulerGrpc.SchedulerImplBase
         String execId = str(msg, "exec_id");
         Execution atual = executions.get(execId);
         if (atual == null) {
-            System.out.println("[state] resultado de execução desconhecida: " + execId);
+            // O Worker pode terminar antes de a mensagem DISPATCHED chegar por Spread.
+            // Criar a execução a partir dos metadados do resultado evita perder o estado final.
+            String taskId = str(msg, "task_id");
+            long scheduledTime = msg.has("scheduled_time")
+                    ? msg.get("scheduled_time").getAsLong() : 0L;
+            if (taskId.isBlank()) {
+                System.err.println("[state] resultado sem task_id; não é possível reconstruir " + execId);
+                return;
+            }
+            atual = Execution.newBuilder()
+                    .setExecId(execId)
+                    .setTaskId(taskId)
+                    .setScheduledTime(scheduledTime)
+                    .setState("DISPATCHED")
+                    .build();
+        }
+        // O primeiro resultado terminal aceite vence. Mensagens duplicadas (por
+        // reentrega RabbitMQ ou execução repetida) não podem regredir/substituir
+        // um estado final já aplicado.
+        if (!"DISPATCHED".equals(atual.getState())) {
+            System.out.println("[state] resultado duplicado ignorado: " + execId
+                    + " (estado atual=" + atual.getState() + ")");
             return;
         }
+
         Execution novo = atual.toBuilder()
                 .setState(str(msg, "state"))
                 .setResultPath(str(msg, "result_path"))
@@ -370,6 +406,7 @@ public class SchedulerService extends SchedulerGrpc.SchedulerImplBase
 
         stateSynced = true;
         System.out.println("[state] snapshot recebido e aplicado (" + tasks.size() + " tarefas, " + executions.size() + " execuções).");
+        updateResultsConsumer();
     }
 
     private synchronized void tick() {
@@ -403,42 +440,113 @@ public class SchedulerService extends SchedulerGrpc.SchedulerImplBase
         job.addProperty("scheduled_time", scheduledTime);
         job.addProperty("input_dir", def.getInputDir());
 
-        synchronized (rabbitCh) {
-            rabbitCh.basicPublish(Topology.JOBS, def.getType(),
-                    MessageProperties.PERSISTENT_TEXT_PLAIN,
-                    gson.toJson(job).getBytes(StandardCharsets.UTF_8));
-        }
-
         JsonObject dispatched = new JsonObject();
         dispatched.addProperty("kind", "DISPATCHED");
         dispatched.addProperty("exec_id", execId);
         dispatched.addProperty("task_id", def.getId());
         dispatched.addProperty("scheduled_time", scheduledTime);
         dispatched.addProperty("periodic", periodic);
+        // Publicar primeiro e aguardar confirmação do RabbitMQ. Se a publicação
+        // falhar, não deixamos uma execução fantasma em DISPATCHED.
+        // O Worker pode terminar antes do broadcast; nesse caso FINAL_STATE inclui
+        // task_id/scheduled_time e permite reconstruir a execução nas réplicas.
+        synchronized (publisherCh) {
+            publisherCh.basicPublish(Topology.JOBS, def.getType(),
+                    MessageProperties.PERSISTENT_TEXT_PLAIN,
+                    gson.toJson(job).getBytes(StandardCharsets.UTF_8));
+            publisherCh.waitForConfirmsOrDie(10_000);
+        }
+
+        applyDispatched(dispatched);
         spread.broadcast(dispatched);
 
-        System.out.println("[leader] job publicado e DISPATCHED difundido: " + execId);
+        System.out.println("[leader] job confirmado pelo RabbitMQ e DISPATCHED difundido: " + execId);
         return execId;
     }
 
+<<<<<<< HEAD
     public void onResultFromRabbit(String json, long deliveryTag, Channel deliveryChannel) throws Exception {
         synchronized (this) {
             if (!isLeaderWithQuorum() || spread == null) {
                 if (deliveryChannel.isOpen()) deliveryChannel.basicNack(deliveryTag, false, true);
+=======
+
+    private synchronized void updateResultsConsumer() {
+        boolean shouldConsume = isLeaderWithQuorum();
+
+        try {
+            if (shouldConsume && resultsConsumerTag == null) {
+                synchronized (consumerCh) {
+                    resultsConsumerTag = consumerCh.basicConsume(
+                            Topology.RESULTS,
+                            false,
+                            (tag, msg) -> {
+                                try {
+                                    onResultFromRabbit(
+                                            new String(msg.getBody(), StandardCharsets.UTF_8),
+                                            msg.getEnvelope().getDeliveryTag());
+                                } catch (Exception e) {
+                                    System.err.println("[results] erro: " + e.getMessage());
+                                    e.printStackTrace();
+                                    try {
+                                        synchronized (consumerCh) {
+                                            consumerCh.basicNack(msg.getEnvelope().getDeliveryTag(), false, true);
+                                        }
+                                    } catch (Exception nackError) {
+                                        System.err.println("[results] não foi possível reencaminhar a mensagem: " + nackError.getMessage());
+                                    }
+                                }
+                            },
+                            tag -> System.out.println("[results] consumidor cancelado: " + tag)
+                    );
+                }
+                System.out.println("[results] consumidor ativado: " + spread.getReplicaName());
+
+            } else if (!shouldConsume && resultsConsumerTag != null) {
+                synchronized (consumerCh) {
+                    consumerCh.basicCancel(resultsConsumerTag);
+                }
+                System.out.println("[results] consumidor desativado: " + spread.getReplicaName());
+                resultsConsumerTag = null;
+            }
+        } catch (Exception e) {
+            System.err.println("[results] erro ao atualizar consumidor: " + e.getMessage());
+        }
+    }
+
+    public void onResultFromRabbit(String json, long deliveryTag) throws Exception {
+        synchronized (this) {
+            if (!isLeaderWithQuorum() || spread == null) {
+                synchronized (consumerCh) {
+                    consumerCh.basicNack(deliveryTag, false, true);
+                }
+>>>>>>> f750e8b (Finaliza melhorias de fiabilidade e canais RabbitMQ)
                 return;
             }
             JsonObject r = gson.fromJson(json, JsonObject.class);
             JsonObject msg = new JsonObject();
             msg.addProperty("kind", "FINAL_STATE");
             msg.addProperty("exec_id", str(r, "exec_id"));
+            msg.addProperty("task_id", str(r, "task_id"));
+            if (r.has("scheduled_time")) msg.add("scheduled_time", r.get("scheduled_time"));
             msg.addProperty("state", str(r, "state"));
             msg.addProperty("result_path", str(r, "result_path"));
             msg.addProperty("error", str(r, "error"));
+<<<<<<< HEAD
             // SAFE multicast antes do ACK: se o canal fechar durante failover,
             // o resultado pode ser reentregue e a aplicação é idempotente.
             spread.broadcast(msg);
         }
         if (deliveryChannel.isOpen()) deliveryChannel.basicAck(deliveryTag, false);
+=======
+            // Atualizar a réplica líder antes do ACK; o broadcast SAFE replica a alteração.
+            applyFinalState(msg);
+            spread.broadcast(msg);
+        }
+        synchronized (consumerCh) {
+            consumerCh.basicAck(deliveryTag, false);
+        }
+>>>>>>> f750e8b (Finaliza melhorias de fiabilidade e canais RabbitMQ)
     }
 
     private void notifyWatchers(Execution e) {

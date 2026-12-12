@@ -4,6 +4,10 @@ import com.rabbitmq.client.*;
 import io.grpc.Server;
 import io.grpc.ServerBuilder;
 
+<<<<<<< HEAD
+=======
+
+>>>>>>> f750e8b (Finaliza melhorias de fiabilidade e canais RabbitMQ)
 /**
  * Uso: SchedulerMain <replicaName> <spreadDaemon> [amqpUri] [portoGrpc]
  * Exemplo: SchedulerMain s1 4803@localhost amqp://tp2:<password>@10.142.0.2:5672/%2F 50051
@@ -19,19 +23,27 @@ public class SchedulerMain {
         ConnectionFactory factory = new ConnectionFactory();
         factory.setUri(uri);
         Connection conn = factory.newConnection();
-        Channel ch = conn.createChannel();
+        Channel publisherCh = conn.createChannel();
+        Channel consumerCh = conn.createChannel();
 
-        ch.exchangeDeclare(Topology.JOBS, BuiltinExchangeType.DIRECT, true);
+        publisherCh.confirmSelect();
+
+        publisherCh.exchangeDeclare(Topology.JOBS, BuiltinExchangeType.DIRECT, true);
         for (String tipo : Topology.TYPES) {
-            ch.queueDeclare("jobs." + tipo, true, false, false, null);
-            ch.queueBind("jobs." + tipo, Topology.JOBS, tipo);
+            publisherCh.queueDeclare("jobs." + tipo, true, false, false, null);
+            publisherCh.queueBind("jobs." + tipo, Topology.JOBS, tipo);
         }
-        ch.exchangeDeclare(Topology.RESULTS, BuiltinExchangeType.FANOUT, true);
-        ch.queueDeclare(Topology.RESULTS, true, false, false, null);
-        ch.queueBind(Topology.RESULTS, Topology.RESULTS, "");
-        ch.basicQos(1);
+        publisherCh.exchangeDeclare(Topology.RESULTS, BuiltinExchangeType.FANOUT, true);
+        publisherCh.queueDeclare(Topology.RESULTS, true, false, false, null);
+        publisherCh.queueBind(Topology.RESULTS, Topology.RESULTS, "");
 
+<<<<<<< HEAD
         SchedulerService service = new SchedulerService(conn, ch);
+=======
+        consumerCh.basicQos(1);
+
+        SchedulerService service = new SchedulerService(publisherCh, consumerCh);
+>>>>>>> f750e8b (Finaliza melhorias de fiabilidade e canais RabbitMQ)
         SpreadCoordinator coordinator = new SpreadCoordinator(replicaName, spreadDaemon, "sched", service);
         service.setSpread(coordinator);
 

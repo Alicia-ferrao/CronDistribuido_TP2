@@ -39,21 +39,26 @@ public class WorkerMain {
         ConnectionFactory factory = new ConnectionFactory();
         factory.setUri(uri);
         Connection conn = factory.newConnection();
-        Channel ch = conn.createChannel();
+        Channel consumerCh = conn.createChannel();
+        Channel publisherCh = conn.createChannel();
+        publisherCh.confirmSelect();
 
-        ch.exchangeDeclare("jobs", BuiltinExchangeType.DIRECT, true);
-        ch.exchangeDeclare("results", BuiltinExchangeType.FANOUT, true);
-        ch.basicQos(1);
+        consumerCh.exchangeDeclare("jobs", BuiltinExchangeType.DIRECT, true);
+        publisherCh.exchangeDeclare("results", BuiltinExchangeType.FANOUT, true);
+        consumerCh.basicQos(1);
 
         for (String tipo : TYPES) {
-            ch.queueDeclare("jobs." + tipo, true, false, false, null);
-            ch.queueBind("jobs." + tipo, "jobs", tipo);
-            ch.basicConsume("jobs." + tipo, false, (tag, msg) -> handle(ch, msg), tag -> {});
+            consumerCh.queueDeclare("jobs." + tipo, true, false, false, null);
+            consumerCh.queueBind("jobs." + tipo, "jobs", tipo);
+            consumerCh.basicConsume(
+                    "jobs." + tipo, false,
+                    (tag, msg) -> handle(consumerCh, publisherCh, msg),
+                    tag -> {});
         }
         System.out.println("[" + nome + "] pronto (modo " + (modoDocker ? "docker" : "log") + "), à espera de jobs...");
     }
 
-    static void handle(Channel ch, Delivery msg) {
+    static void handle(Channel consumerCh, Channel publisherCh, Delivery msg) {
         long deliveryTag = msg.getEnvelope().getDeliveryTag();
         JsonObject job = gson.fromJson(new String(msg.getBody(), StandardCharsets.UTF_8), JsonObject.class);
         String execId = job.get("exec_id").getAsString();
@@ -90,23 +95,27 @@ public class WorkerMain {
         JsonObject res = new JsonObject();
         res.addProperty("exec_id", execId);
         res.addProperty("task_id", taskId);
+        res.addProperty("scheduled_time", job.get("scheduled_time").getAsLong());
         res.addProperty("state", state);
         res.addProperty("worker", nome);
         res.addProperty("result_path", resultPath);
         res.addProperty("error", error);
 
         try {
-            synchronized (ch) {
-                ch.basicPublish("results", "", MessageProperties.PERSISTENT_TEXT_PLAIN,
+            synchronized (publisherCh) {
+                publisherCh.basicPublish("results", "", MessageProperties.PERSISTENT_TEXT_PLAIN,
                         gson.toJson(res).getBytes(StandardCharsets.UTF_8));
-                ch.basicAck(deliveryTag, false);
+                publisherCh.waitForConfirmsOrDie(10_000);
+            }
+            synchronized (consumerCh) {
+                consumerCh.basicAck(deliveryTag, false);
             }
             System.out.println("[" + nome + "] " + execId + " -> " + state);
         } catch (Exception e) {
             System.err.println("[" + nome + "] falha ao publicar/ack " + execId + ": " + e.getMessage());
             try {
-                synchronized (ch) {
-                    ch.basicNack(deliveryTag, false, true);
+                synchronized (consumerCh) {
+                    consumerCh.basicNack(deliveryTag, false, true);
                 }
             } catch (Exception ignored) {
             }
