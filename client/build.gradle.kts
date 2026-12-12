@@ -1,6 +1,6 @@
 plugins { application }
 
-val grpcVersion = "1.68.0"
+val grpcVersion = "1.68.1"
 
 dependencies {
     implementation(project(":contracts"))

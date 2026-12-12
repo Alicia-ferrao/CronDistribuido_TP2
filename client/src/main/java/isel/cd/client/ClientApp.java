@@ -1,7 +1,9 @@
 package isel.cd.client;
 
+import java.net.InetSocketAddress;
+
 import io.grpc.ManagedChannel;
-import io.grpc.ManagedChannelBuilder;
+import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
 import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
 import isel.cd.cron.*;
@@ -18,7 +20,14 @@ public class ClientApp {
 
     public static void main(String[] args) {
         String alvo = args.length > 0 ? args[0] : "localhost:50051";
-        ManagedChannel channel = ManagedChannelBuilder.forTarget(alvo).usePlaintext().build();
+        int separator = alvo.lastIndexOf(":");
+        String host = alvo.substring(0, separator);
+        int port = Integer.parseInt(alvo.substring(separator + 1));
+
+        ManagedChannel channel = NettyChannelBuilder
+                .forAddress(new InetSocketAddress(host, port))
+                .usePlaintext()
+                .build();
         SchedulerGrpc.SchedulerBlockingStub stub = SchedulerGrpc.newBlockingStub(channel);
         SchedulerGrpc.SchedulerStub async = SchedulerGrpc.newStub(channel);
 
@@ -29,8 +38,8 @@ public class ClientApp {
                         + (e.getResultPath().isEmpty() ? "" : " " + e.getResultPath())
                         + (e.getError().isEmpty() ? "" : " erro: " + e.getError()));
             }
-            public void onError(Throwable t) { System.out.println("  >> watch terminou: " + t.getMessage()); }
-            public void onCompleted() {}
+            public void onError(Throwable t) { System.err.println("  >> notificações em direto indisponíveis: " + t.getMessage()); }
+            public void onCompleted() { System.out.println("  >> fluxo de notificações terminado."); }
         });
 
         System.out.println("Comandos:");

@@ -114,7 +114,6 @@ find /data/input -maxdepth 2 -type f | head
 | Fase 3 — Spread | Código de coordenação, eleição, quórum e state transfer incluído | Código integrado; falta validar failover e state transfer com as três réplicas ativas |
 | Fase 4 — GlusterFS | Volume `tp2vol` observado como `Started`, 3 bricks; `/data` montado nas três VMs; leitura cruzada de ficheiros de teste | Infraestrutura base validada; faltam testes de Workers distribuídos e falha/recuperação |
 
-<<<<<<< HEAD
 ### Evidência da infraestrutura GlusterFS recolhida
 
 - Volume `tp2vol`: tipo `Replicate`, `1 x 3 = 3` bricks, transporte TCP e estado `Started`.
@@ -143,7 +142,6 @@ O relatório final deve incluir a declaração de utilização de ferramentas de
 ## Auditoria técnica
 
 Consultar [`docs/AUDITORIA_TECNICA_2026-12-11.md`](docs/AUDITORIA_TECNICA_2026-12-11.md) para o registo das verificações locais, correções recentes e testes de integração ainda pendentes. Para executar nas três VMs, seguir [`docs/OPERACAO_3_VMS.md`](docs/OPERACAO_3_VMS.md).
-=======
 Este repositório reúne os ficheiros dos dois ZIPs fornecidos. A inclusão dos ficheiros não significa, por si só, que todas as fases estejam implementadas ou validadas. A implementação, a integração com RabbitMQ, Spread e GlusterFS e os testes distribuídos devem ser verificados fase a fase, de acordo com o enunciado.
 
 ## Fiabilidade de publicação e resultados
@@ -151,4 +149,3 @@ Este repositório reúne os ficheiros dos dois ZIPs fornecidos. A inclusão dos 
 A versão atual ativa o consumidor da fila `results` apenas na réplica Scheduler que detém a liderança com quórum. O Scheduler usa Publisher Confirms ao publicar jobs e só depois aplica/difunde `DISPATCHED`. Os resultados incluem `task_id` e `scheduled_time`, permitindo reconstruir uma execução caso o resultado chegue antes da mensagem `DISPATCHED`. Resultados duplicados não substituem um estado terminal já aplicado.
 
 O plano de testes e os critérios de validação distribuída estão em [`docs/VALIDACAO_TP2.md`](docs/VALIDACAO_TP2.md). Os JARs não são incluídos nesta árvore-fonte para evitar distribuir binários desatualizados: devem ser regenerados com o Gradle Wrapper.
->>>>>>> f750e8b (Finaliza melhorias de fiabilidade e canais RabbitMQ)

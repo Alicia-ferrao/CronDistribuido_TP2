@@ -33,15 +33,9 @@ public class SchedulerService extends SchedulerGrpc.SchedulerImplBase
         }
     }
 
-<<<<<<< HEAD
     private final Connection rabbitConnection;
-    private final Channel rabbitCh; // canal de publicação/declaração; não é usado para consumir results
+    private final Channel rabbitCh;
     private Channel resultsConsumerChannel;
-=======
-    private final Channel publisherCh;
-    private final Channel consumerCh;
-    private String resultsConsumerTag = null;
->>>>>>> f750e8b (Finaliza melhorias de fiabilidade e canais RabbitMQ)
     private final Gson gson = new Gson();
     private SpreadCoordinator spread;
 
@@ -57,15 +51,9 @@ public class SchedulerService extends SchedulerGrpc.SchedulerImplBase
     private String resultsConsumerTag = null;
     private static final long STATE_REQUEST_RETRY_MILLIS = 2_000L;
 
-<<<<<<< HEAD
     public SchedulerService(Connection rabbitConnection, Channel rabbitCh) {
         this.rabbitConnection = Objects.requireNonNull(rabbitConnection, "rabbitConnection");
         this.rabbitCh = Objects.requireNonNull(rabbitCh, "rabbitCh");
-=======
-    public SchedulerService(Channel publisherCh, Channel consumerCh) {
-        this.publisherCh = publisherCh;
-        this.consumerCh = consumerCh;
->>>>>>> f750e8b (Finaliza melhorias de fiabilidade e canais RabbitMQ)
     }
 
     public void setSpread(SpreadCoordinator spread) {
@@ -116,8 +104,6 @@ public class SchedulerService extends SchedulerGrpc.SchedulerImplBase
         }
         requestStateIfNeeded();
         reconcileResultsConsumer();
-
-        updateResultsConsumer();
 
         boolean nowLeader = isLeaderWithQuorum();
         if (!wasLeader && nowLeader) {
@@ -406,7 +392,7 @@ public class SchedulerService extends SchedulerGrpc.SchedulerImplBase
 
         stateSynced = true;
         System.out.println("[state] snapshot recebido e aplicado (" + tasks.size() + " tarefas, " + executions.size() + " execuções).");
-        updateResultsConsumer();
+        reconcileResultsConsumer();
     }
 
     private synchronized void tick() {
@@ -450,11 +436,11 @@ public class SchedulerService extends SchedulerGrpc.SchedulerImplBase
         // falhar, não deixamos uma execução fantasma em DISPATCHED.
         // O Worker pode terminar antes do broadcast; nesse caso FINAL_STATE inclui
         // task_id/scheduled_time e permite reconstruir a execução nas réplicas.
-        synchronized (publisherCh) {
-            publisherCh.basicPublish(Topology.JOBS, def.getType(),
+        synchronized (rabbitCh) {
+            rabbitCh.basicPublish(Topology.JOBS, def.getType(),
                     MessageProperties.PERSISTENT_TEXT_PLAIN,
                     gson.toJson(job).getBytes(StandardCharsets.UTF_8));
-            publisherCh.waitForConfirmsOrDie(10_000);
+            rabbitCh.waitForConfirmsOrDie(10_000);
         }
 
         applyDispatched(dispatched);
@@ -464,63 +450,10 @@ public class SchedulerService extends SchedulerGrpc.SchedulerImplBase
         return execId;
     }
 
-<<<<<<< HEAD
     public void onResultFromRabbit(String json, long deliveryTag, Channel deliveryChannel) throws Exception {
         synchronized (this) {
             if (!isLeaderWithQuorum() || spread == null) {
                 if (deliveryChannel.isOpen()) deliveryChannel.basicNack(deliveryTag, false, true);
-=======
-
-    private synchronized void updateResultsConsumer() {
-        boolean shouldConsume = isLeaderWithQuorum();
-
-        try {
-            if (shouldConsume && resultsConsumerTag == null) {
-                synchronized (consumerCh) {
-                    resultsConsumerTag = consumerCh.basicConsume(
-                            Topology.RESULTS,
-                            false,
-                            (tag, msg) -> {
-                                try {
-                                    onResultFromRabbit(
-                                            new String(msg.getBody(), StandardCharsets.UTF_8),
-                                            msg.getEnvelope().getDeliveryTag());
-                                } catch (Exception e) {
-                                    System.err.println("[results] erro: " + e.getMessage());
-                                    e.printStackTrace();
-                                    try {
-                                        synchronized (consumerCh) {
-                                            consumerCh.basicNack(msg.getEnvelope().getDeliveryTag(), false, true);
-                                        }
-                                    } catch (Exception nackError) {
-                                        System.err.println("[results] não foi possível reencaminhar a mensagem: " + nackError.getMessage());
-                                    }
-                                }
-                            },
-                            tag -> System.out.println("[results] consumidor cancelado: " + tag)
-                    );
-                }
-                System.out.println("[results] consumidor ativado: " + spread.getReplicaName());
-
-            } else if (!shouldConsume && resultsConsumerTag != null) {
-                synchronized (consumerCh) {
-                    consumerCh.basicCancel(resultsConsumerTag);
-                }
-                System.out.println("[results] consumidor desativado: " + spread.getReplicaName());
-                resultsConsumerTag = null;
-            }
-        } catch (Exception e) {
-            System.err.println("[results] erro ao atualizar consumidor: " + e.getMessage());
-        }
-    }
-
-    public void onResultFromRabbit(String json, long deliveryTag) throws Exception {
-        synchronized (this) {
-            if (!isLeaderWithQuorum() || spread == null) {
-                synchronized (consumerCh) {
-                    consumerCh.basicNack(deliveryTag, false, true);
-                }
->>>>>>> f750e8b (Finaliza melhorias de fiabilidade e canais RabbitMQ)
                 return;
             }
             JsonObject r = gson.fromJson(json, JsonObject.class);
@@ -532,29 +465,31 @@ public class SchedulerService extends SchedulerGrpc.SchedulerImplBase
             msg.addProperty("state", str(r, "state"));
             msg.addProperty("result_path", str(r, "result_path"));
             msg.addProperty("error", str(r, "error"));
-<<<<<<< HEAD
-            // SAFE multicast antes do ACK: se o canal fechar durante failover,
-            // o resultado pode ser reentregue e a aplicação é idempotente.
-            spread.broadcast(msg);
-        }
-        if (deliveryChannel.isOpen()) deliveryChannel.basicAck(deliveryTag, false);
-=======
-            // Atualizar a réplica líder antes do ACK; o broadcast SAFE replica a alteração.
             applyFinalState(msg);
             spread.broadcast(msg);
         }
-        synchronized (consumerCh) {
-            consumerCh.basicAck(deliveryTag, false);
-        }
->>>>>>> f750e8b (Finaliza melhorias de fiabilidade e canais RabbitMQ)
+        if (deliveryChannel.isOpen()) deliveryChannel.basicAck(deliveryTag, false);
     }
 
     private void notifyWatchers(Execution e) {
-        for (StreamObserver<Execution> w : watchers) {
+        for (StreamObserver<Execution> watcher : watchers) {
+            if (watcher instanceof ServerCallStreamObserver<?> serverWatcher
+                    && serverWatcher.isCancelled()) {
+                watchers.remove(watcher);
+                continue;
+            }
             try {
-                synchronized (w) { w.onNext(e); }
-            } catch (Exception ex) {
-                watchers.remove(w);
+                synchronized (watcher) {
+                    if (watcher instanceof ServerCallStreamObserver<?> serverWatcher
+                            && serverWatcher.isCancelled()) {
+                        watchers.remove(watcher);
+                        continue;
+                    }
+                    watcher.onNext(e);
+                }
+            } catch (RuntimeException ex) {
+                watchers.remove(watcher);
+                System.err.println("[grpc] observador removido após falha: " + ex.getMessage());
             }
         }
     }
@@ -664,9 +599,13 @@ public class SchedulerService extends SchedulerGrpc.SchedulerImplBase
 
     @Override
     public void watchExecutions(Empty req, StreamObserver<Execution> out) {
+        if (out instanceof ServerCallStreamObserver<?> serverOut && serverOut.isCancelled()) {
+            return;
+        }
         watchers.add(out);
         if (out instanceof ServerCallStreamObserver<?> serverOut) {
             serverOut.setOnCancelHandler(() -> watchers.remove(out));
+            if (serverOut.isCancelled()) watchers.remove(out);
         }
     }
 }

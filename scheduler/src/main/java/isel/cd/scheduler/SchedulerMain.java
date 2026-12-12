@@ -4,10 +4,6 @@ import com.rabbitmq.client.*;
 import io.grpc.Server;
 import io.grpc.ServerBuilder;
 
-<<<<<<< HEAD
-=======
-
->>>>>>> f750e8b (Finaliza melhorias de fiabilidade e canais RabbitMQ)
 /**
  * Uso: SchedulerMain <replicaName> <spreadDaemon> [amqpUri] [portoGrpc]
  * Exemplo: SchedulerMain s1 4803@localhost amqp://tp2:<password>@10.142.0.2:5672/%2F 50051
@@ -24,7 +20,6 @@ public class SchedulerMain {
         factory.setUri(uri);
         Connection conn = factory.newConnection();
         Channel publisherCh = conn.createChannel();
-        Channel consumerCh = conn.createChannel();
 
         publisherCh.confirmSelect();
 
@@ -37,13 +32,7 @@ public class SchedulerMain {
         publisherCh.queueDeclare(Topology.RESULTS, true, false, false, null);
         publisherCh.queueBind(Topology.RESULTS, Topology.RESULTS, "");
 
-<<<<<<< HEAD
-        SchedulerService service = new SchedulerService(conn, ch);
-=======
-        consumerCh.basicQos(1);
-
-        SchedulerService service = new SchedulerService(publisherCh, consumerCh);
->>>>>>> f750e8b (Finaliza melhorias de fiabilidade e canais RabbitMQ)
+        SchedulerService service = new SchedulerService(conn, publisherCh);
         SpreadCoordinator coordinator = new SpreadCoordinator(replicaName, spreadDaemon, "sched", service);
         service.setSpread(coordinator);
 
