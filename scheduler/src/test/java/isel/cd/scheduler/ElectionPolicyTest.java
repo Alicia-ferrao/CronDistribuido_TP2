@@ -72,6 +72,15 @@ class ElectionPolicyTest {
     }
 
     @Test
+    void spreadPrivateGroupNameExtractsReplicaBeforeMachineName() {
+        assertEquals("s1", ElectionPolicy.extractReplicaNameFromPrivateGroup("#s1#localhost"));
+        assertEquals("s2", ElectionPolicy.extractReplicaNameFromPrivateGroup("#s2#localhost"));
+        assertEquals("s3", ElectionPolicy.extractReplicaNameFromPrivateGroup("#s3#localhost"));
+        assertEquals("s2", ElectionPolicy.extractReplicaNameFromPrivateGroup("s2"));
+        assertNull(ElectionPolicy.extractReplicaNameFromPrivateGroup(null));
+    }
+
+    @Test
     void localReplicaNameMustNotBeBlank() {
         assertThrows(IllegalArgumentException.class, () -> new ElectionPolicy(" "));
     }

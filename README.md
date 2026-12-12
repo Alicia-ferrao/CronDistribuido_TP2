@@ -83,7 +83,7 @@ No Windows:
 .\gradlew.bat clean build
 ```
 
-A compilação Gradle completa não foi repetida na preparação deste ZIP porque o ambiente de validação não conseguiu aceder a `services.gradle.org`. Os JARs executáveis incluídos neste pacote estão em `deploy/`. Foram comparados byte a byte com os JARs presentes nos diretórios `build/libs` desta cópia. Ainda assim, antes da entrega final, executa o build Gradle integral e volta a copiar os artefactos gerados para `deploy/`.
+A validação desta cópia e as limitações do ambiente estão registadas em `docs/CORRECAO_SPREAD_IDENTIFICACAO.md`. O Gradle Wrapper não conseguiu descarregar Gradle 9.7.1 neste ambiente por indisponibilidade DNS de `services.gradle.org`; por isso, não declaramos um `clean build` Gradle concluído nesta preparação. Os fontes Java dos módulos `scheduler`, `client` e `worker` foram compilados com JDK 21 usando as dependências já empacotadas nos JARs de `deploy/`; o JAR do Scheduler foi atualizado com as classes compiladas a partir dos fontes corrigidos. Antes da entrega, executa `./gradlew clean build` num ambiente com acesso à distribuição Gradle e confirma os testes de integração com Spread, RabbitMQ e Workers.
 
 ## Construir a imagem das tarefas
 
