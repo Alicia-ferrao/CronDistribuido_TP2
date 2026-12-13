@@ -25,7 +25,7 @@ Foram observados:
 - Ficheiros de teste criados numa VM foram lidos noutras VMs, incluindo `teste-vm2.txt` e `teste-vm3.txt`.
 - Foi resolvido o problema inicial de permissões de escrita em `/data`.
 
-Esta validação confirma a montagem e a partilha de ficheiros. Não substitui o teste de falha de um brick nem a demonstração com Workers distribuídos pelas três VMs.
+Na sessão integrada de 12/12/2026, para além da montagem e partilha de ficheiros, foram observados Workers identificados por nó e a execução dos três tipos de tarefa. Foram inspecionados resultados sob `/data/results`: `report.csv` e `summary.json` para `report`, `documents.tar.gz` e `summary.json` para `archive`, e `SHA256SUMS` e `summary.json` para `checksum`. A listagem RabbitMQ mostrou três consumidores nas filas de jobs quando os três Workers estavam ativos. Esta evidência demonstra execução funcional com o armazenamento partilhado; não substitui os ensaios de interrupção de Worker/reentrega, falha de brick e recuperação/heal.
 
 ## Verificações a executar em cada VM
 
@@ -137,4 +137,4 @@ Na VM2 e VM3, alterar apenas o identificador do Worker. `IP_RABBITMQ` é um marc
 
 ## Limites da validação atual
 
-A evidência recolhida confirma a criação do volume replicado, o estado `Started`, a montagem em `/data` nas três VMs e a leitura cruzada de ficheiros. A distribuição efetiva dos Workers, os três tipos de tarefa sobre o volume e os testes de falha/recuperação do Gluster devem ser registados na demonstração final.
+A evidência recolhida confirma a criação do volume replicado, o estado `Started`, a montagem em `/data` nas três VMs, a leitura cruzada de ficheiros, a presença de três consumidores RabbitMQ quando os três Workers estavam ativos e a produção dos três tipos de artefacto sob `/data/results`. Não ficou demonstrado um teste controlado de falha de brick seguido de recuperação/heal. A prova de ausência de diretórios duplicados por `execId` deve ser recolhida através de listagem e contagem explícita antes de ser declarada concluída.

@@ -10,7 +10,7 @@ Este guia usa a topologia observada durante a preparação do ambiente. Os IPs a
 
 RabbitMQ está na VM1 (`10.142.0.2:5672`). O daemon Spread escuta localmente em cada VM na porta `4803`; cada Scheduler liga-se ao daemon local através de `4803@localhost`. O grupo da aplicação é `sched` (o grupo `g1` foi apenas usado no teste com `spuser`).
 
-> Este documento descreve os comandos de operação. A eleição, o failover, o state transfer e a execução distribuída ainda têm de ser demonstrados nos testes de aceitação; não se deve declarar o TP2 integralmente validado antes disso.
+> Os IPs desta tabela são privados e destinam-se apenas à comunicação VM-VM. Conforme o guião do professor, o cliente gRPC deve ser executado nos computadores pessoais e ligado ao IP **externo** da VM Scheduler através da porta 50051. Ver `CLIENTE_LOCAL_WINDOWS.md`. A eleição, o failover, o state transfer e os restantes checkpoints devem ser demonstrados e registados separadamente.
 
 ## 1. Preparar o RabbitMQ (executar apenas na VM1)
 
@@ -131,17 +131,17 @@ Iniciar cada réplica num terminal próprio, depois de definir `AMQP_URI` na ses
 
 VM1:
 ```bash
-java -jar ~/deploy/scheduler.jar s1 4803@localhost "$AMQP_URI" 50051
+GRPC_BIND_ADDRESS=0.0.0.0 java -jar ~/deploy/scheduler.jar s1 4803@localhost "$AMQP_URI" 50051
 ```
 
 VM2:
 ```bash
-java -jar ~/deploy/scheduler.jar s2 4803@localhost "$AMQP_URI" 50051
+GRPC_BIND_ADDRESS=0.0.0.0 java -jar ~/deploy/scheduler.jar s2 4803@localhost "$AMQP_URI" 50051
 ```
 
 VM3:
 ```bash
-java -jar ~/deploy/scheduler.jar s3 4803@localhost "$AMQP_URI" 50051
+GRPC_BIND_ADDRESS=0.0.0.0 java -jar ~/deploy/scheduler.jar s3 4803@localhost "$AMQP_URI" 50051
 ```
 
 Esperar pelas mensagens de membership e sincronização. Com três réplicas, a política implementada escolhe o nome lexicograficamente menor como líder (`s1`) e exige quórum de duas réplicas. Apenas a réplica que confirma liderança e quórum deve apresentar `consumidor results ATIVO`.
@@ -167,13 +167,23 @@ DATA_DIR=/data java -jar ~/deploy/worker.jar worker-vm3 "$AMQP_URI" docker
 
 Cada Worker consome as filas `jobs.report`, `jobs.archive` e `jobs.checksum`. O RabbitMQ distribui cada mensagem a um dos Workers disponíveis.
 
-## 8. Ligar o cliente
+## 8. Ligar o cliente a partir do computador pessoal
 
-A partir de uma máquina com Java 21 e `client.jar`:
+**Não usar os IPs privados `10.142.0.2`, `10.142.0.3` ou `10.142.0.4` no computador pessoal.** Esses endereços só são acessíveis dentro da rede privada GCP. Obter o IP externo da VM Scheduler e autorizar o IP público do computador na regra de firewall TCP 50051.
+
+No Windows, a partir da pasta do projeto:
+
+```powershell
+java -jar .\deploy\client.jar IP_PUBLICO_DA_VM1:50051
+```
+
+Também pode executar `client\run-client.bat`, que pede o endereço. Para Linux/macOS:
 
 ```bash
-java -jar ~/deploy/client.jar 10.142.0.2:50051
+java -jar deploy/client.jar IP_PUBLICO_DA_VM1:50051
 ```
+
+A variável `SCHEDULER_TARGET` também pode conter `IP_PUBLICO_DA_VM1:50051`. Ver `CLIENTE_LOCAL_WINDOWS.md` para requisitos, firewall e diagnóstico.
 
 Comandos disponíveis no cliente:
 
@@ -187,7 +197,7 @@ historico <taskId>
 sair
 ```
 
-Para testar outra réplica, ligar o cliente a `10.142.0.3:50051` ou `10.142.0.4:50051`.
+Para testar outra réplica a partir do computador pessoal, reiniciar o cliente usando o IP **externo** correspondente à VM2 ou VM3 e a porta `50051`.
 
 ## 9. Testes de aceitação e evidências
 

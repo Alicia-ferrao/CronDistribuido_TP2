@@ -8,7 +8,7 @@ Este ZIP parte do projeto Java/Gradle inicial e integra os artefactos de apoio, 
 
 ```text
 CronDistribuido_TP2/
-├── client/                     # Cliente de consola gRPC
+├── client/                     # Cliente de consola gRPC + run-client.bat para Windows
 ├── contracts/                  # scheduler.proto e geração de stubs
 ├── scheduler/                  # Scheduler, eleição/estado via Spread
 │   └── libs/spread-5.0.1.jar   # API Java do Spread
@@ -19,7 +19,9 @@ CronDistribuido_TP2/
 │   ├── cron-distribuido-fases-fase-1-2-3.md
 │   ├── FASE3_CORRECOES.md
 │   ├── FASE4_GLUSTERFS_VALIDACAO.md
-│   ├── README_IMPLEMENTACAO_ORIGINAL.md
+│   ├── CLIENTE_LOCAL_WINDOWS.md
+│   ├── OPERACAO_3_VMS.md
+│   ├── VALIDACAO_TP2.md
 │   └── SchedulerMock.java
 ├── gradle/wrapper/              # Gradle Wrapper
 ├── deploy/                     # JARs executáveis incluídos neste pacote
@@ -67,6 +69,7 @@ O estado da infraestrutura observado e os testes ainda em falta estão descritos
 - Spread Toolkit 5.0.1 instalado e configurado de forma consistente nas três VMs.
 - GlusterFS instalado; volume `tp2vol` montado em `/data`.
 - Docker instalado nas VMs que executam Workers.
+- Java/JDK 21 nos computadores pessoais que executam o cliente gRPC.
 
 ## Compilar
 
@@ -83,7 +86,7 @@ No Windows:
 .\gradlew.bat clean build
 ```
 
-A validação desta cópia e as limitações do ambiente estão registadas em `docs/CORRECAO_SPREAD_IDENTIFICACAO.md`. O Gradle Wrapper não conseguiu descarregar Gradle 9.7.1 neste ambiente por indisponibilidade DNS de `services.gradle.org`; por isso, não declaramos um `clean build` Gradle concluído nesta preparação. Os fontes Java dos módulos `scheduler`, `client` e `worker` foram compilados com JDK 21 usando as dependências já empacotadas nos JARs de `deploy/`; o JAR do Scheduler foi atualizado com as classes compiladas a partir dos fontes corrigidos. Antes da entrega, executa `./gradlew clean build` num ambiente com acesso à distribuição Gradle e confirma os testes de integração com Spread, RabbitMQ e Workers.
+Os JARs em `deploy/` são incluídos para execução sem IDE. Depois de qualquer alteração de código, regenerar os artefactos com `./gradlew clean build` e atualizar `deploy/SHA256SUMS`. O JAR do cliente agrega os descritores `META-INF/services` das dependências gRPC, para que o `ServiceLoader` encontre os providers PickFirst e DNS. O cliente é executado nos computadores pessoais, não nas VMs; ver `docs/CLIENTE_LOCAL_WINDOWS.md`.
 
 ## Construir a imagem das tarefas
 
@@ -109,10 +112,10 @@ find /data/input -maxdepth 2 -type f | head
 
 | Fase / componente | Evidência disponível | Estado honesto |
 |---|---|---|
-| Fase 1 — gRPC/RabbitMQ/log | Implementação presente e registo de testes na documentação de trabalho | Base implementada; repetir demonstração integrada na versão consolidada |
-| Fase 2 — Docker/tasks | Worker Docker, imagem e dados incluídos; documentação de testes anteriores | Implementada; repetir os três tipos e reentrega na infraestrutura atual |
-| Fase 3 — Spread | Código de coordenação, eleição, quórum e state transfer incluído | Código integrado; falta validar failover e state transfer com as três réplicas ativas |
-| Fase 4 — GlusterFS | Volume `tp2vol` observado como `Started`, 3 bricks; `/data` montado nas três VMs; leitura cruzada de ficheiros de teste | Infraestrutura base validada; faltam testes de Workers distribuídos e falha/recuperação |
+| Fase 1 — gRPC/RabbitMQ | Cliente, registo, `TriggerNow`, `WatchExecutions`, filas e Workers observados durante os testes nas VMs | Fluxo funcional demonstrado internamente; falta validar a ligação do cliente a partir dos PCs através do IP externo GCP |
+| Fase 2 — Docker/tasks | `report`, `archive` e `checksum` produziram os respetivos artefactos e estados `DONE` | Três tipos de tarefa demonstrados; falta demonstrar uma tarefa `FAILED` e a reentrega controlada após interrupção de Worker |
+| Fase 3 — Spread | Membership `s1/s2/s3`, quórum, líder e consumidor `results` observados | Coordenação observada; failover do líder e state transfer após reinício ainda requerem demonstração explícita |
+| Fase 4 — GlusterFS | `tp2vol` com 3 bricks, `/data` montado nas três VMs, leitura cruzada, Workers e artefactos de resultados observados | Execução funcional com armazenamento partilhado observada; falta provar ausência de diretórios duplicados por `execId` e falha/heal de brick |
 
 ### Evidência da infraestrutura GlusterFS recolhida
 
@@ -130,6 +133,7 @@ find /data/input -maxdepth 2 -type f | head
 
 ## Execução e configuração
 
+- O cliente gRPC é executado nos computadores pessoais. Ver `docs/CLIENTE_LOCAL_WINDOWS.md` para Windows, IP externo, firewall e comandos.
 - O contrato dos comandos do cliente e da imagem de tarefas está descrito em `tasks/README.md` e nos documentos em `docs/`.
 - A configuração concreta das VMs deve manter consistentes: IPs privados, portas Spread, URI RabbitMQ, nome do grupo Spread e ponto de montagem `/data`.
 - Não substituir os endereços privados ou nomes de host por IPs públicos no tráfego interno entre VMs.
@@ -137,15 +141,15 @@ find /data/input -maxdepth 2 -type f | head
 
 ## Declaração de uso de IA
 
-O relatório final deve incluir a declaração de utilização de ferramentas de IA generativa exigida pelo enunciado, descrevendo de forma transparente as tarefas em que foram utilizadas e o trabalho de validação realizado pela equipa.
+A declaração de utilização de ferramentas de IA generativa e as atividades em que foram usadas constam do relatório PDF entregue juntamente com o código-fonte.
 
 ## Auditoria técnica
 
-Consultar [`docs/AUDITORIA_TECNICA_2026-12-11.md`](docs/AUDITORIA_TECNICA_2026-12-11.md) para o registo das verificações locais, correções recentes e testes de integração ainda pendentes. Para executar nas três VMs, seguir [`docs/OPERACAO_3_VMS.md`](docs/OPERACAO_3_VMS.md).
-Este repositório reúne os ficheiros dos dois ZIPs fornecidos. A inclusão dos ficheiros não significa, por si só, que todas as fases estejam implementadas ou validadas. A implementação, a integração com RabbitMQ, Spread e GlusterFS e os testes distribuídos devem ser verificados fase a fase, de acordo com o enunciado.
+Consultar [`docs/AUDITORIA_TECNICA_2026-12-11.md`](docs/AUDITORIA_TECNICA_2026-12-11.md) e [`docs/VALIDACAO_LOCAL_2026-12-13.md`](docs/VALIDACAO_LOCAL_2026-12-13.md) para o registo das verificações técnicas e limitações conhecidas. Para executar nas três VMs, seguir [`docs/OPERACAO_3_VMS.md`](docs/OPERACAO_3_VMS.md). Para executar o cliente nos computadores pessoais, seguir [`docs/CLIENTE_LOCAL_WINDOWS.md`](docs/CLIENTE_LOCAL_WINDOWS.md).
+Os JARs executáveis são incluídos em `deploy/` para facilitar a execução sem IntelliJ. A compilação integral e os testes de aceitação distribuídos devem ser executados e registados antes da apresentação final.
 
 ## Fiabilidade de publicação e resultados
 
 A versão atual ativa o consumidor da fila `results` apenas na réplica Scheduler que detém a liderança com quórum. O Scheduler usa Publisher Confirms ao publicar jobs e só depois aplica/difunde `DISPATCHED`. Os resultados incluem `task_id` e `scheduled_time`, permitindo reconstruir uma execução caso o resultado chegue antes da mensagem `DISPATCHED`. Resultados duplicados não substituem um estado terminal já aplicado.
 
-O plano de testes e os critérios de validação distribuída estão em [`docs/VALIDACAO_TP2.md`](docs/VALIDACAO_TP2.md). Os JARs não são incluídos nesta árvore-fonte para evitar distribuir binários desatualizados: devem ser regenerados com o Gradle Wrapper.
+O plano de testes e os critérios de validação distribuída estão em [`docs/VALIDACAO_TP2.md`](docs/VALIDACAO_TP2.md). Os JARs executáveis atuais estão incluídos em `deploy/`; depois de recompilar, atualizar os quatro artefactos e o respetivo `SHA256SUMS`. Na preparação desta cópia, os fontes Java dos módulos `client`, `scheduler` e `worker` foram compilados com JDK 21 (`javac`) contra as dependências empacotadas. O `client.jar` e o `scheduler.jar` foram atualizados com as classes resultantes. O `./gradlew clean build` integral não foi concluído neste ambiente porque o DNS não conseguiu resolver `services.gradle.org`; executar esse comando num ambiente com acesso à distribuição Gradle antes da submissão, se possível.

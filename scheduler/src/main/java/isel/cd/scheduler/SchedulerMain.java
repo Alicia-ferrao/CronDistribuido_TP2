@@ -1,8 +1,9 @@
 package isel.cd.scheduler;
 
 import com.rabbitmq.client.*;
+import java.net.InetSocketAddress;
 import io.grpc.Server;
-import io.grpc.ServerBuilder;
+import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
 
 /**
  * Uso: SchedulerMain <replicaName> <spreadDaemon> [amqpUri] [portoGrpc]
@@ -15,6 +16,7 @@ public class SchedulerMain {
         String spreadDaemon = args.length > 1 ? args[1] : "4803@localhost";
         String uri = args.length > 2 ? args[2] : "amqp://guest:guest@localhost:5672";
         int port = args.length > 3 ? Integer.parseInt(args[3]) : 50051;
+        String bindAddress = System.getenv().getOrDefault("GRPC_BIND_ADDRESS", "0.0.0.0");
 
         ConnectionFactory factory = new ConnectionFactory();
         factory.setUri(uri);
@@ -39,8 +41,13 @@ public class SchedulerMain {
         coordinator.connectAndJoin();
         service.start();
 
-        Server server = ServerBuilder.forPort(port).addService(service).build().start();
-        System.out.println("[" + replicaName + "] gRPC em " + port + ", Spread " + spreadDaemon + ", RabbitMQ configurado.");
+        Server server = NettyServerBuilder
+                .forAddress(new InetSocketAddress(bindAddress, port))
+                .addService(service)
+                .build()
+                .start();
+        System.out.println("[" + replicaName + "] gRPC em " + bindAddress + ":" + port
+                + ", Spread " + spreadDaemon + ", RabbitMQ configurado.");
         server.awaitTermination();
     }
 }

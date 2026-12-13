@@ -19,11 +19,46 @@ import java.util.Scanner;
 public class ClientApp {
 
     public static void main(String[] args) {
-        String alvo = args.length > 0 ? args[0] : "localhost:50051";
-        int separator = alvo.lastIndexOf(":");
-        String host = alvo.substring(0, separator);
-        int port = Integer.parseInt(alvo.substring(separator + 1));
+        String alvo = args.length > 0
+                ? args[0].trim()
+                : System.getenv().getOrDefault("SCHEDULER_TARGET", "localhost:50051").trim();
 
+        if (alvo.isEmpty() || alvo.equalsIgnoreCase("--help") || alvo.equalsIgnoreCase("-h")) {
+            System.out.println("Uso: java -jar client.jar <host:porto>");
+            System.out.println("Ou definir SCHEDULER_TARGET (ex.: 203.0.113.10:50051).");
+            return;
+        }
+
+        final String host;
+        final int port;
+        try {
+            String parsedHost;
+            String parsedPort;
+            if (alvo.startsWith("[")) {
+                int end = alvo.indexOf(']');
+                if (end < 0 || end + 1 >= alvo.length() || alvo.charAt(end + 1) != ':') {
+                    throw new IllegalArgumentException("IPv6 deve usar o formato [endereco]:porto");
+                }
+                parsedHost = alvo.substring(1, end);
+                parsedPort = alvo.substring(end + 2);
+            } else {
+                int separator = alvo.lastIndexOf(':');
+                if (separator <= 0 || separator == alvo.length() - 1) {
+                    throw new IllegalArgumentException("Use o formato host:porto, por exemplo 203.0.113.10:50051");
+                }
+                parsedHost = alvo.substring(0, separator);
+                parsedPort = alvo.substring(separator + 1);
+            }
+            host = parsedHost;
+            port = Integer.parseInt(parsedPort);
+            if (port < 1 || port > 65535) throw new IllegalArgumentException("Porto fora do intervalo 1-65535");
+        } catch (RuntimeException e) {
+            System.err.println("Destino gRPC inválido: " + e.getMessage());
+            System.err.println("Exemplo: java -jar client.jar 203.0.113.10:50051");
+            return;
+        }
+
+        System.out.println("A ligar ao Scheduler em " + alvo + " ...");
         ManagedChannel channel = NettyChannelBuilder
                 .forAddress(new InetSocketAddress(host, port))
                 .usePlaintext()
@@ -73,6 +108,10 @@ public class ClientApp {
                         }
                     }
                     case "sair" -> { channel.shutdownNow(); return; }
+                    case "ajuda", "help" -> {
+                        System.out.println("registar <report|archive|checksum> <segundos> <input_dir>");
+                        System.out.println("agora <taskId> | tarefas | historico <taskId> | sair");
+                    }
                     case "" -> {}
                     default -> System.out.println("comando desconhecido");
                 }
